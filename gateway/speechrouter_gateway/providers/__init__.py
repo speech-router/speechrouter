@@ -25,6 +25,7 @@ from .elevenlabs import batch as _elevenlabs_batch  # noqa: F401
 from .elevenlabs import tts as _elevenlabs_tts  # noqa: F401
 from .fishaudio import tts as _fishaudio_tts  # noqa: F401
 from .gemini import adapter as _gemini_adapter  # noqa: F401  (self-registers)
+from .gemini import batch as _gemini_batch  # noqa: F401
 from .gemini import tts as _gemini_tts  # noqa: F401
 from .google import adapter as _google_adapter  # noqa: F401
 from .google import tts as _google_tts  # noqa: F401
