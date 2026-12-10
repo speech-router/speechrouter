@@ -14,6 +14,7 @@ from speechrouter_gateway.providers.gemini.adapter import (
     MAX_AUDIO_BYTES,
     MAX_CUSTOM_VOCABULARY,
     GeminiSTTStream,
+    SmartCumulative,
     audio_message,
     build_setup_message,
     language_codes,
@@ -295,6 +296,138 @@ async def test_finish_sends_audio_stream_end():
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task
+
+
+# ------------------------------------------------------------- live 1 / SMART
+
+
+LIVE_1 = "gemini-transcribe-live-1"
+
+
+def _finals(frames, smart):
+    out = []
+    for frame in frames:
+        out += [e.text for e in parse_server_message(frame, smart=smart) if e.is_final]
+    return out
+
+
+def _final(text=None, **extra):
+    block = ({"text": text} if text is not None else {}) | extra
+    return _server_content(inputTranscription=block)
+
+
+def test_smart_cumulative_finals_become_appendable_suffixes():
+    frames = [_final("Let's meet Wednesday."), _final("Let's meet Wednesday. Bring lunch.")]
+    assert _finals(frames, SmartCumulative()) == ["Let's meet Wednesday.", " Bring lunch."]
+    # Concatenating what a client receives reproduces the vendor's session text.
+    assert "".join(_finals(frames, SmartCumulative())) == "Let's meet Wednesday. Bring lunch."
+
+
+def test_without_the_tracker_finals_pass_through_untouched():
+    """3.5 emits whole-utterance finals; its path must not change."""
+    frames = [_final("First."), _final("Second.")]
+    assert _finals(frames, None) == ["First.", "Second."]
+
+
+def test_smart_rewrite_emits_the_changed_tail_after_the_word_aligned_prefix(caplog):
+    smart = SmartCumulative()
+    frames = [_final("Meet on Tuesday."), _final("Meet on Wednesday. Bring lunch.")]
+    with caplog.at_level("WARNING"):
+        out = _finals(frames, smart)
+    assert out == ["Meet on Tuesday.", "Wednesday. Bring lunch."]
+    assert "rewrote earlier text" in caplog.text
+    # The tracker follows the vendor's text, so the next turn is a plain extension.
+    assert smart.suffix("Meet on Wednesday. Bring lunch. Thanks.") == " Thanks."
+
+
+def test_smart_rewrite_that_only_shortens_emits_nothing():
+    smart = SmartCumulative()
+    assert smart.suffix("Meet on Tuesday, um.") == "Meet on Tuesday, um."
+    assert smart.suffix("Meet on Tuesday") == ""
+
+
+def test_smart_edit_that_clears_everything_leaves_text_unset():
+    smart = SmartCumulative()
+    frames = [_final("Hello there."), _final(), _final("Fresh start.")]
+    assert _finals(frames, smart) == ["Hello there.", "Fresh start."]
+
+
+def test_detected_language_code_on_a_final_beats_the_requested_one():
+    (t,) = parse_server_message(_final("bonjour", languageCode="fr-FR"), lang="en-US")
+    assert t.lang == "fr-FR"
+    (t,) = parse_server_message(_final("bonjour"), lang="en-US")
+    assert t.lang == "en-US"
+
+
+def test_source_text_lands_under_input_audio_transcription():
+    setup = build_setup_message(
+        _config(model=LIVE_1, provider_params={"mode": "SMART", "sourceText": "Dr. Okonkwo"})
+    )["setup"]
+    assert setup["model"] == f"models/{LIVE_1}"
+    assert setup["inputAudioTranscription"]["sourceText"] == "Dr. Okonkwo"
+    assert "sourceText" not in setup
+
+
+def _patch_dial(monkeypatch, stream):
+    async def dial():
+        return _FakeWS()
+
+    monkeypatch.setattr(stream, "_dial", dial)
+
+
+async def test_live_1_accepts_8khz_and_stamps_it_on_the_audio(monkeypatch):
+    stream = GeminiSTTStream("k")
+    _patch_dial(monkeypatch, stream)
+    await stream.connect(_config(model=LIVE_1, sample_rate=8000))
+    await stream.send_audio(b"\x00\x00")
+    assert json.loads(stream._ws.sent[0])["realtimeInput"]["audio"]["mimeType"] == (
+        "audio/pcm;rate=8000"
+    )
+
+
+@pytest.mark.parametrize(
+    ("model", "rate"),
+    [("gemini-3.5-transcribe-live", 8000), (LIVE_1, 24000), ("gemini-unknown", 16000)],
+)
+async def test_unverified_rates_and_unknown_models_are_refused(model, rate):
+    stream = GeminiSTTStream("k")
+    with pytest.raises(ProviderStreamError) as exc:
+        await stream.connect(_config(model=model, sample_rate=rate))
+    assert exc.value.recoverable is False
+
+
+async def test_only_live_1_in_smart_mode_tracks_cumulative_text(monkeypatch):
+    async def connected(model, **params):
+        stream = GeminiSTTStream("k")
+        _patch_dial(monkeypatch, stream)
+        await stream.connect(_config(model=model, provider_params=params))
+        return stream._cumulative_smart
+
+    assert await connected(LIVE_1, mode="SMART") is True
+    assert await connected(LIVE_1, mode="smart") is True
+    assert await connected(LIVE_1) is False
+    assert await connected("gemini-3.5-transcribe-live", mode="SMART") is False
+
+
+async def test_a_rotated_socket_restarts_the_cumulative_text(monkeypatch):
+    import speechrouter_gateway.providers.gemini.adapter as adapter
+
+    class SetupWS(_FakeWS):
+        async def recv(self):
+            return json.dumps({"setupComplete": {}})
+
+    async def dial(*_a, **_kw):
+        return SetupWS()
+
+    monkeypatch.setattr(adapter, "ws_connect", dial)
+    stream = GeminiSTTStream("k")
+    await stream.connect(_config(model=LIVE_1, provider_params={"mode": "SMART"}))
+    assert stream._smart is not None
+    stream._smart.suffix("Earlier session text.")
+    first = stream._smart
+    await stream._dial()
+    assert stream._smart is not first
+    assert stream._smart.suffix("New session.") == "New session."
 
 
 # ------------------------------------------------------------------ catalog

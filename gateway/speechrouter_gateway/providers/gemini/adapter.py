@@ -50,6 +50,12 @@ That means the session layer's failover dedup gate — which keys on a final's
 timestamp from the ingest cursor would make the gate *look* like it works
 while deduping on a number no provider ever reported, so it is not done.
 
+Live 1 (`gemini-transcribe-live-1`) shares this wire. What differs is in
+LIVE_MODELS, from the vendor docs and NOT live-verified: it accepts 8 kHz as
+well as 16 kHz, and in SMART mode each final is the cumulative session text,
+so SmartCumulative turns it back into append-safe suffixes. 3.5 was measured
+to emit whole-utterance finals and keeps that path untouched.
+
 _ROTATION: the ~10-minute connection cap is invisible to callers. This
 adapter rotates its own socket at ROTATE_SECONDS (or immediately on
 `goAway`), reconnecting fresh (no handles are issued — see above). Before the swap
@@ -63,7 +69,9 @@ import asyncio
 import base64
 import contextlib
 import json
+import os
 from collections.abc import AsyncIterator, Iterator
+from dataclasses import dataclass
 
 import websockets
 import websockets.exceptions  # lazy submodule: `import websockets` alone leaves it unbound
@@ -113,7 +121,20 @@ PING_TIMEOUT = 60
 RESERVED_SETUP_KEYS = frozenset({"model", "sessionResumption"})
 # provider_params routed into setup.inputAudioTranscription instead of the
 # top level. These are the Live API's own camelCase field names.
-TRANSCRIPTION_KEYS = frozenset({"mode", "customVocabulary", "languageCodes"})
+TRANSCRIPTION_KEYS = frozenset({"mode", "customVocabulary", "languageCodes", "sourceText"})
+
+
+@dataclass(frozen=True)
+class LiveModel:
+    sample_rates: frozenset[int]
+    # SMART finals replace the session transcript instead of extending it.
+    smart_is_cumulative: bool
+
+
+LIVE_MODELS = {
+    "gemini-3.5-transcribe-live": LiveModel(frozenset({16000}), smart_is_cumulative=False),
+    "gemini-transcribe-live-1": LiveModel(frozenset({8000, 16000}), smart_is_cumulative=True),
+}
 
 # Handshake statuses where reconnecting or failing over to another Gemini
 # session cannot help.
@@ -129,7 +150,7 @@ CAPABILITIES = Capabilities(
     keyterms_max=MAX_CUSTOM_VOCABULARY,
     languages=frozenset({"auto"}),
     encodings=frozenset({"linear16"}),
-    sample_rates=frozenset({16000}),
+    sample_rates=frozenset({8000, 16000}),  # per model: LIVE_MODELS
 )
 
 
@@ -197,8 +218,38 @@ def turn_ended(msg: dict) -> bool:
     return any(content.get(key) for key in _TURN_END_KEYS)
 
 
-def parse_server_message(msg: dict, include_raw: bool = False,
-                         lang: str | None = None) -> list[STTEvent]:
+class SmartCumulative:
+    """Turns SMART finals that replace the session text into suffixes a client
+    can append, the shape every other adapter emits.
+
+    A rewrite of earlier text cannot be expressed as an append. The policy is
+    to emit everything after the longest common word-aligned prefix: the
+    correction and any new text arrive, the unchanged head is not repeated,
+    and the old wording stays in the client's buffer. Dropping the edit would
+    lose the correction; resending the whole text would duplicate every
+    earlier turn.
+    """
+
+    def __init__(self) -> None:
+        self._previous = ""
+
+    def suffix(self, text: str) -> str:
+        previous, self._previous = self._previous, text
+        if text.startswith(previous):
+            return text[len(previous):]
+        shared = os.path.commonprefix([previous, text])
+        logger.warning(
+            "gemini SMART transcript rewrote earlier text; emitting the changed tail",
+            extra={"provider": "gemini", "previous_chars": len(previous),
+                   "chars": len(text), "unchanged_chars": len(shared)},
+        )
+        if len(shared) == len(text):
+            return ""  # the new text is a strict prefix of the old: nothing to append
+        return text[shared.rfind(" ") + 1:]
+
+
+def parse_server_message(msg: dict, include_raw: bool = False, lang: str | None = None,
+                         smart: SmartCumulative | None = None) -> list[STTEvent]:
     """Translate one decoded server frame into normalized events.
 
     Side-effect free and socket-free so fixture tests drive it directly.
@@ -225,7 +276,10 @@ def parse_server_message(msg: dict, include_raw: bool = False,
     # speculative hypothesis, and the client applies events in order.
     for key, is_final in (("interimInputTranscription", False),
                           ("inputTranscription", True)):
-        text = ((content.get(key) or {}).get("text") or "")
+        block = content.get(key) or {}
+        text = block.get("text") or ""  # unset: a SMART edit cleared everything
+        if is_final and smart is not None:
+            text = smart.suffix(text)
         if not text.strip():
             continue
         events.append(
@@ -236,7 +290,7 @@ def parse_server_message(msg: dict, include_raw: bool = False,
                 words=None,  # see _NO_TIMES
                 start=None,
                 end=None,
-                lang=lang,
+                lang=block.get("languageCode") or lang,
                 provider_raw=msg if include_raw else None,
             )
         )
@@ -268,6 +322,8 @@ class GeminiSTTStream(STTStreamProvider):
         self._include_raw = False
         self._lang: str | None = None
         self._sample_rate = 16000
+        self._cumulative_smart = False
+        self._smart: SmartCumulative | None = None
         self._byte_rate = 0
         self._connected = False
         self._finished = False
@@ -311,6 +367,8 @@ class GeminiSTTStream(STTStreamProvider):
         try:
             await ws.send(json.dumps(build_setup_message(self._config, handle=self._handle)))
             await self._await_setup_complete(ws)
+            # A fresh socket is a fresh session: its cumulative text restarts.
+            self._smart = SmartCumulative() if self._cumulative_smart else None
         except ProviderStreamError:
             with contextlib.suppress(Exception):
                 await ws.close()
@@ -374,6 +432,22 @@ class GeminiSTTStream(STTStreamProvider):
                 recoverable=False,
                 provider=self.name,
             )
+        model = LIVE_MODELS.get(config.model)
+        if model is None:
+            raise ProviderStreamError(
+                f"gemini live transcription does not serve model '{config.model}'",
+                recoverable=False,
+                provider=self.name,
+            )
+        if config.sample_rate not in model.sample_rates:
+            rates = ", ".join(str(r) for r in sorted(model.sample_rates))
+            raise ProviderStreamError(
+                f"{config.model} accepts {rates} Hz audio (got {config.sample_rate})",
+                recoverable=False,
+                provider=self.name,
+            )
+        mode = str(config.provider_params.get("mode", "VERBATIM")).upper()
+        self._cumulative_smart = model.smart_is_cumulative and mode == "SMART"
         self._config = config
         self._include_raw = config.include_raw
         # The wire reports no detected language; echoing the one we asked
@@ -456,7 +530,9 @@ class GeminiSTTStream(STTStreamProvider):
                         )
                         rotate = True
                         break
-                    for event in parse_server_message(msg, self._include_raw, self._lang):
+                    for event in parse_server_message(
+                        msg, self._include_raw, self._lang, self._smart
+                    ):
                         yield event
                     if self._finished and turn_ended(msg):
                         return  # flush after audioStreamEnd is done
@@ -537,7 +613,9 @@ class GeminiSTTStream(STTStreamProvider):
                 continue
             self._absorb_handle(msg)
             try:
-                for event in parse_server_message(msg, self._include_raw, self._lang):
+                for event in parse_server_message(
+                    msg, self._include_raw, self._lang, self._smart
+                ):
                     yield event
             except ProviderStreamError:
                 # The socket being replaced is not worth failing the session

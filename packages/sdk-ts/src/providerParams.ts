@@ -123,12 +123,14 @@ export interface ElevenlabsParams {
 
 /** Provider-specific options for `gemini/*` models. */
 export interface GeminiParams {
-  /** VERBATIM keeps fillers, repetitions and false starts; SMART removes disfluencies and applies punctuation, grammar and casing — @default "VERBATIM"; applies to streaming */
+  /** VERBATIM keeps fillers, repetitions and false starts; SMART removes disfluencies and applies punctuation, grammar and casing. SMART returns no word timings or speakers — @default "VERBATIM"; applies to streaming + batch */
   mode?: 'VERBATIM' | 'SMART'
-  /** BCP-47 codes to constrain recognition; empty (the default) means automatic detection. Use this instead of `language` to allow several languages — applies to streaming */
+  /** BCP-47 codes to constrain recognition; empty (the default) means automatic detection. Use this instead of `language` to allow several languages — applies to streaming + batch */
   languageCodes?: unknown[]
-  /** Up to 1000 phrases biasing recognition toward domain terms; Google recommends staying near 100. Same field the unified `keyterms` sets — applies to streaming */
+  /** Up to 1000 phrases biasing recognition toward domain terms; Google recommends staying near 100. Same field the unified `keyterms` sets — applies to streaming + batch */
   customVocabulary?: unknown[]
+  /** SMART mode only: up to 64 KiB of reference text (names, terminology, prior notes) the model may draw spellings from — applies to streaming + batch */
+  sourceText?: string
   /** Voice-activity tuning, e.g. {"automaticActivityDetection": {"silenceDurationMs": 500, "prefixPaddingMs": 100}}; set automaticActivityDetection.disabled to drive turns yourself — applies to streaming */
   realtimeInputConfig?: Record<string, unknown>
   [key: string]: unknown

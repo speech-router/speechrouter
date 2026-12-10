@@ -35,7 +35,7 @@ const BLURBS = {
   cartesia: 'Ink — low-latency STT built for realtime agents.',
   telnyx: 'Whisper Large-v3-Turbo as a live stream — 100 languages, hosted by Telnyx.',
   palabra: 'Realtime ASR at $0.002/min, with live translation available on the same socket.',
-  gemini: 'Gemini 3.5 Transcribe Live at $0.30/hr — 85+ languages, custom vocabulary, and a SMART mode that cleans up disfluencies as it goes.',
+  gemini: 'Gemini Transcribe Live 1 ($0.384/hr) and Transcribe 1 batch ($0.192/hr, word timings and speakers) — 83 languages, custom vocabulary, and a SMART mode that cleans up disfluencies.',
   meta: 'Muse Voice Transcribe — 25 languages with code-switching, turn detection and speaker labels at $0.18/hr.',
   xai: 'Grok Voice Transcribe 2.0 — word timings, speaker labels and keyterms included; $0.20/hr streaming, $0.10/hr batch.',
   rime: 'Rime TTS — Coda and Mist v3 voices built for conversational agents.',

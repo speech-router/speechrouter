@@ -1,4 +1,9 @@
-# Gemini Live Transcription — STT protocol brief (live-verified 2026-08-26)
+# Gemini Transcription — STT protocol brief
+
+`gemini-3.5-transcribe-live` was live-verified 2026-08-26 and everything below that is not
+marked otherwise describes it. `gemini-transcribe-live-1` and `gemini-transcribe-1` (added
+2026-12-10) are **doc-sourced and NOT live-verified**: no API key was available. Their
+sections are further down, and each claim there is tagged *(doc)*.
 
 Docs: `ai.google.dev/gemini-api/docs/live-api/live-transcribe`, `ai.google.dev/api/live`,
 `ai.google.dev/gemini-api/docs/live-session`, `ai.google.dev/gemini-api/docs/pricing`.
@@ -15,9 +20,8 @@ credential rather than a fourth model under `google/`.
   `wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent`
 - Auth: `?key=<API_KEY>` query param. (Ephemeral tokens exist for browser clients — a
   server-side gateway has no use for them.)
-- Model: `gemini-3.5-transcribe-live`. There is also a non-live `gemini-3.5-transcribe`
-  for batch, which **does** have diarization and word timestamps — out of scope here, it
-  is a different (non-Live) surface. See Open (7).
+- Model: `gemini-3.5-transcribe-live`. The non-live `gemini-3.5-transcribe` is not in the
+  catalog; its replacement `gemini-transcribe-1` is (see "Transcribe 1 batch").
 - Handshake: first client frame is `setup`, server replies `setupComplete`. **Audio sent
   before `setupComplete` is dropped**, so `connect()` blocks on it — the
   `STTStreamProvider` contract already requires that.
@@ -178,9 +182,165 @@ real adapter. Everything below is measured, not read.
 3. Should `generationComplete` map to `utterance_end`? It is a real VAD edge, but
    `UtteranceEnd.at` is a timestamp and this wire has none — so it is deliberately not
    emitted rather than emitted with a fabricated time.
-4. `gemini-3.5-transcribe` (non-live) as a batch model: the launch post promises speaker
-   attribution and word-level timestamps, ~$0.005/min. It ships on the **Interactions
-   API**, not the Live socket and not `generateContent`, so it needs its own `batch.py`.
+4. ~~`gemini-3.5-transcribe` (non-live) as a batch model.~~ Resolved 2026-12-10 by
+   `gemini/batch.py`, which serves its replacement `gemini-transcribe-1` over the
+   Interactions API. The 3.5 batch model is deliberately not added. The adapter is
+   doc-sourced; see "Transcribe 1 batch" below for what a live run must confirm.
+5. Does 3.5 live stay available? Google's pricing page marks both 3.5 models
+   "Previous-generation" and recommends the new ones, but lists no shutdown date, so the
+   slug stays. Re-check before relying on it.
+6. Live 1, all unverified: 8 kHz output quality, whether SMART finals really are cumulative
+   (and whether interims are), what a rewrite looks like on the wire, and where
+   `languageCode` sits. `scripts/gemini_probe.py` hardcodes the 3.5 `MODEL`; point
+   it at `gemini-transcribe-live-1` in SMART mode with a spoken correction before
+   trusting the rewrite policy.
+7. Transcribe 1 batch: the six points under "A live run must settle".
+
+## Live 1 (`gemini-transcribe-live-1`, added 2026-12-10) — documented, NOT live-verified
+
+Sources: `aistudio.google.com/docs/live-api/live-transcribe`, `/docs/models/gemini-transcribe-1`,
+`/docs/pricing`, read 2026-12-10. Same WebSocket endpoint and setup shape as 3.5; the
+differences live in `LIVE_MODELS` (a model-id table, not branches):
+
+| | `gemini-3.5-transcribe-live` | `gemini-transcribe-live-1` |
+| --- | --- | --- |
+| PCM rates | 16000 (measured) | 8000 and 16000 *(doc)*: `audio/pcm;rate=8000` |
+| SMART final | whole utterance (measured) | cumulative session text, replaces the buffer *(doc)* |
+| `languageCode` on a final | not seen | "when available" *(doc)* |
+
+- **Sample rate.** `connect()` refuses a rate the model's table entry lacks, as a
+  non-recoverable error. That is new for 3.5: it previously forwarded any rate, and 8 kHz
+  audio declared as 8 kHz was never verified there (see the 3.5 table above). The doc
+  recommends 100 ms chunks, 800 frames at 8 kHz.
+- **SMART is cumulative on Live 1.** The doc says each final carries "the entire cumulative
+  session transcript so far" and the client should replace its buffer; VERBATIM finals are
+  segments to append. Our clients append, so `SmartCumulative` converts: when the new
+  text extends the previous one, the final is the suffix. When a voice edit rewrote
+  earlier text, that cannot be expressed as an append. **The choice made, unverified:**
+  emit everything after the longest common word-aligned prefix, so the correction and any
+  new text arrive, the unchanged head is not repeated, and the old wording stays in the
+  client's buffer. A new text that is only a shorter prefix emits nothing. Each rewrite
+  logs a warning with the character counts. If edits clear everything the doc says `text`
+  is unset; it is read as an empty string, so the next turn emits in full. The tracker
+  resets on every socket (rotation starts a new session). Interims are passed through
+  as they arrive: the doc does not say whether they are cumulative in SMART mode.
+- **3.5 is untouched.** The tracker only exists for Live 1 with `mode: SMART`.
+- **`languageCode`.** The doc says the final arrives "along with the detected BCP-47
+  `language_code` when available" and shows no payload. The adapter reads
+  `inputTranscription.languageCode` (camelCase, like every other Live field) and prefers
+  it to the requested language. If it is really elsewhere, `Transcript.lang` keeps the old
+  behavior.
+- **No timestamps or diarization.** `word_timestamp` or `diarization` inside
+  `inputAudioTranscription` return `400 INVALID_ARGUMENT` in every mode *(doc)*. The adapter
+  never sends them.
+- `sourceText` (SMART only, up to 64 KiB) is now routed into `inputAudioTranscription`; before
+  this it would have landed at the top level of `setup`. SMART voice edits have an
+  effective 8,192-token per-turn output cap *(doc)*.
+- Sessions stream for up to 10 minutes *(doc)*, matching the rotation at 9:00.
+- Languages: the doc table lists 83 codes, identical to the 3.5 list. See Contradictions.
+
+## Transcribe 1 batch (`gemini-transcribe-1`, added 2026-12-10) — documented, NOT live-verified
+
+Sources: `aistudio.google.com/docs/transcribe`, `/docs/models/gemini-transcribe-1`,
+`/api-reference/interactions-api`, `/api-reference/files`, `/docs/files`. Not Google Cloud
+STT and not `generateContent`: it runs on the **Interactions API**. Auth is
+`x-goog-api-key` on every call, the key never in a URL.
+
+1. **Upload** *(doc: Files API curl example)*. `POST /upload/v1beta/files` with
+   `X-Goog-Upload-Protocol: resumable`, `X-Goog-Upload-Command: start`,
+   `X-Goog-Upload-Header-Content-Length`, `X-Goog-Upload-Header-Content-Type` and a
+   `{"file": {"display_name": ...}}` body. The `x-goog-upload-url` response header takes
+   the bytes with `X-Goog-Upload-Offset: 0` and `X-Goog-Upload-Command: upload, finalize`.
+   The response's `file.uri` and `file.name` feed the next steps. Files expire after 48 h
+   and the adapter deletes its own (`DELETE /v1beta/{file.name}`) in a `finally`,
+   best effort. Inline base64 `data` exists in the Interaction schema and is not used: the
+   transcribe page says to upload, and no inline size limit is documented.
+2. **Create.** `POST /v1beta/interactions`:
+
+   ```json
+   {"model": "gemini-transcribe-1",
+    "input": [{"type": "audio", "uri": "<file.uri>", "mime_type": "audio/wav"}],
+    "generation_config": {"transcription_config": {
+      "language_codes": [], "custom_vocabulary": ["..."],
+      "mode": {"type": "verbatim", "timestamp_granularities": ["word"],
+               "diarization_mode": "speaker"}}},
+    "background": true}
+   ```
+
+   `mode` is the string `"smart"` (or `{"type": "smart", "source_text": ...}`) for SMART.
+   SMART cannot combine with timestamps or diarization, so the adapter refuses SMART plus
+   `diarization` before uploading anything. Default is verbatim with word timestamps;
+   `diarization_mode: "speaker"` is added when the request asks for diarization.
+   `language` becomes `language_codes` (`auto` or unset becomes `[]`) and `keyterms`
+   becomes `custom_vocabulary` (capped at 1000).
+3. **Poll.** `GET /v1beta/interactions/{id}`, 1 s backing off to 5 s, until `status` is
+   `completed`. The enum is `in_progress`, `requires_action`, `completed`, `failed`,
+   `cancelled`, `incomplete`, `requires_continuation`. `failed` and `cancelled` are
+   recoverable unless the first `errors[]` entry carries a 4xx code; `incomplete`,
+   `requires_action` and `requires_continuation` are not (the adapter has no continuation
+   path). A 2 h poll ceiling covers the 8 h maximum recording. An interaction left
+   unfinished is cancelled (`POST .../cancel`), best effort. `background: true` is sent on every
+   request so long and short audio share one path; the docs show it only as an SDK
+   argument, and the REST schema lists it as an input field.
+4. **Parse.** Text is `steps[]` (type `model_output`) `.content[]` (type `text`) `.text`.
+   Annotations are `{"type": "word_info", "text", "speaker": "spk:0", "language_code",
+   "start_offset": "0.100s", "end_offset": "0.450s", "start_index", "end_index"}`;
+   offsets are present with `timestamp_granularities` and `speaker` with
+   `diarization_mode`. Offsets in seconds become `Word.start/end`, `spk:N` becomes
+   `Word.speaker = N`, the first `language_code` becomes `Transcript.lang`.
+   Annotations without offsets (SMART) produce no words.
+
+Limits *(doc)*: recordings up to 8 h; diarization up to 15 min of audio and 8 speakers
+(the adapter cannot see the duration, so a longer diarized request surfaces as the vendor's
+4xx); 1000 custom-vocabulary terms; `source_text` up to 64 KiB. MIME types: wav, mp3, aiff,
+aac, ogg, flac, mpeg, m4a, opus, webm, and `audio/l16;rate=<Hz>` (G.711 only inside a
+container). Common aliases (`audio/x-wav`, `audio/mp4`, ...) are mapped; anything else is
+refused before upload. Raw PCM sent as `audio/L16` gets `rate` from the request.
+
+Errors: 429, 5xx, timeouts and transport failures are recoverable; any other non-200
+(400, 401, 403, 404, 413) is not. The API key is stripped from every error string.
+The Batch API (50% discount) is not supported for this model *(doc)*, so there is no
+discounted slug.
+
+**A live run must settle:** (a) the response really carries `steps` on `GET` without an
+extra include parameter (the schema says steps appear "when included in the response";
+a completed interaction with no `steps` key raises `no_steps`); (b) `background: true`
+with the default `store` returns `in_progress` first and `GET` works; (c) the id format
+(the doc example is `interactions/abc123xyz`; the adapter strips the prefix before
+building paths); (d) `errors[].code` type and values on a failed interaction; (e) that
+`file.state` is `ACTIVE` on return for audio; (f) the `languageCodes` plus word-offset
+output on real audio.
+
+## Pricing for the two new models
+
+`models.json` carries Google's **blended** figures, as with the 3.5 headline rate, from
+`aistudio.google.com/docs/pricing` (read 2026-12-10), assuming 25 audio tokens/s in and
+175 text tokens/min out:
+
+| Model | Input (audio) | Output (text) | Blended | Catalog `per_audio_hour_usd` |
+| --- | --- | --- | --- | --- |
+| `gemini-transcribe-live-1` | $2.50/1M, **$0.0038/min** | $15.00/1M, $0.0026/min | **$0.0064/min** | **0.384** |
+| `gemini-transcribe-1` | $1.25/1M, **$0.0019/min** | $7.50/1M, $0.0013/min | **$0.0032/min** | **0.192** |
+
+The input-only lines alone would be $0.228/hr and $0.114/hr. The blended figure is the
+one chosen: transcription always produces output text, so billing input alone would
+undercount, which is the open question on the 3.5 rate above. The blend depends on speech
+rate; a very sparse or very dense recording bills differently. For reference, the same page
+labels both 3.5 models "Previous-generation".
+
+## Contradictions between the docs and the facts we started from
+
+- **`output_text` is not a REST field.** The Interaction schema has `steps` and `errors`;
+  `output_text` appears only in SDK samples. The adapter reads `steps[].content[].text`.
+- **`errors` is plural** (`[{code, message}]`), not `error`.
+- **The doc gives no REST for polling, Files upload or `background`.** The transcribe page
+  shows SDK calls only. The Files upload protocol comes from `/docs/files`, the paths from
+  the API reference, and `background` from the Interaction schema.
+- **Language counts do not match their tables.** The live page says 88 languages and lists
+  83 codes; the model page says "up to 93". Both tables are identical to the 3.5 list, so
+  `models.json` carries those 83 (plus `auto`). Five to ten languages may be supported but
+  unlisted; callers can still pass any code through `provider_params.languageCodes`.
+- **Live 1 `languageCode` location** is not shown in any payload (see above).
 
 ## TTS (added 2026-10-13, SR-TTS-LIVE) — documented, NOT yet live-verified
 

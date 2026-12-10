@@ -101,6 +101,7 @@ GeminiParams = TypedDict(
         "mode": Literal["VERBATIM", "SMART"],
         "languageCodes": list,
         "customVocabulary": list,
+        "sourceText": str,
         "realtimeInputConfig": dict,
     },
     total=False,
