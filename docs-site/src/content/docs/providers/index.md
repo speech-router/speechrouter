@@ -4,7 +4,7 @@ description: Every provider behind the one API.
 sidebar: { order: 0, label: Overview }
 ---
 
-24 providers, 44 models, one schema. Prices below are
+24 providers, 46 models, one schema. Prices below are
 vendor list prices — [we add nothing](/guides/pricing/).
 
 - [Soniox](/providers/soniox/) — 60+ languages with translation-grade accuracy; realtime bills wall-clock session time.
@@ -15,7 +15,7 @@ vendor list prices — [we add nothing](/guides/pricing/).
 - [Deepgram](/providers/deepgram/) — The realtime workhorse — fast, cheap, excellent English.
 - [ElevenLabs](/providers/elevenlabs/) — Scribe — high-accuracy STT from the voice company.
 - [Fish Audio](/providers/fishaudio/) — Fish Audio S2 — huge community voice library; billed per UTF-8 byte.
-- [Gemini](/providers/gemini/) — Gemini 3.5 Transcribe Live at $0.30/hr — 85+ languages, custom vocabulary, and a SMART mode that cleans up disfluencies as it goes.
+- [Gemini](/providers/gemini/) — Gemini Transcribe Live 1 ($0.384/hr) and Transcribe 1 batch ($0.192/hr, word timings and speakers) — 83 languages, custom vocabulary, and a SMART mode that cleans up disfluencies.
 - [Google](/providers/google/) — Google Cloud Speech-to-Text (Chirp).
 - [Groq](/providers/groq/) — Whisper on LPUs — the fastest batch Whisper anywhere.
 - [Inworld](/providers/inworld/) — Inworld TTS-2 — expressive voices at $15–25 per 1M characters.

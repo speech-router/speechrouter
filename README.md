@@ -36,7 +36,7 @@ fallback and keeps transcribing** — your client sees a `provider_switched`
 event, not an outage. Suppressed duplicate finals mean no words are lost or
 repeated at the seam.
 
-- 🎛 **44 models, 17 providers** — Deepgram (incl. Flux), Soniox, AssemblyAI, Speechmatics, OpenAI, Groq, Mistral, Cartesia (incl. ink-2 turns), ElevenLabs, Azure (incl. MAI-Transcribe), AWS, Google, Gemini, Telnyx, Palabra, Meta (Muse), xAI (Grok)
+- 🎛 **46 models, 17 providers** — Deepgram (incl. Flux), Soniox, AssemblyAI, Speechmatics, OpenAI, Groq, Mistral, Cartesia (incl. ink-2 turns), ElevenLabs, Azure (incl. MAI-Transcribe), AWS, Google, Gemini, Telnyx, Palabra, Meta (Muse), xAI (Grok)
 - 🔌 **One normalized schema** — text, word timings, confidence, speakers, language; `include_raw=true` for the untouched vendor payload
 - 💸 **One bill** — per-second pricing, prepaid credits, no vendor contracts; or **BYOK** with your own provider keys for free — pure pass-through, 0% markup
 - 🔁 **Same params everywhere** — diarization, interims, keyterm boosting, endpointing, translated per provider; `provider_params` passes anything vendor-specific through
@@ -143,7 +143,7 @@ gateway models are code-generated from them and CI fails on drift.
 | Azure Speech | ✅ | ✅ | streaming via `[azure]` extra; batch incl. Microsoft's MAI-Transcribe-2 ($0.10/hr promo) |
 | AWS Transcribe | ✅ | soon | native SigV4 event-stream codec |
 | Google Cloud STT | ✅ | soon | gRPC v2, via `[google]` extra |
-| Gemini | ✅ | — | gemini-3.5-transcribe-live; $0.30/hr, VERBATIM or SMART |
+| Gemini | ✅ | ✅ | gemini-transcribe-live-1 ($0.384/hr, 8/16 kHz) and gemini-transcribe-1 batch ($0.192/hr, word timings + speakers); VERBATIM or SMART; 3.5 live kept |
 | Palabra | ✅ | — | $0.002/min; live translation on the same socket |
 | Meta (Muse) | ✅ | ✅ | turn detection + speaker labels, $0.18/hr; linear16 @ 16/24 kHz only |
 | xAI (Grok) | ✅ | ✅ | grok-voice-transcribe-2.0; $0.20/hr streaming, $0.10/hr batch (`-batch` slug) |
