@@ -33,7 +33,7 @@ from .adapter import MAX_CUSTOM_VOCABULARY, language_codes
 
 API_BASE = "https://generativelanguage.googleapis.com"
 
-REQUEST_TIMEOUT = 600.0  # one HTTP call; the upload of a long recording dominates
+REQUEST_TIMEOUT = 600.0
 POLL_START = 1.0
 POLL_MAX = 5.0
 POLL_TIMEOUT = 7200.0  # whole interaction; an 8-hour recording must fit
@@ -274,8 +274,7 @@ class GeminiBatch(STTBatchProvider):
             settled = True
             return parse_response(interaction, config.include_raw)
         finally:
-            # Best effort: the vendor expires files after 48 h and
-            # interactions run to completion on their own.
+            # Best effort: files expire after 48 h anyway.
             with contextlib.suppress(Exception):
                 if interaction_id and not settled:
                     await client.post(
