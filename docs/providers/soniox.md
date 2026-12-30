@@ -4,7 +4,8 @@ Docs: soniox.com/docs (append `.mdx` for raw markdown; index at /docs/llms.txt)
 
 ## Realtime WS
 - Endpoint: `wss://stt-rt.soniox.com/transcribe-websocket`
-- Auth: none on handshake; **first text frame = JSON config with `api_key` inline** (long-lived or temporary key)
+- Auth (verified 2026-12-30): **`Authorization: Bearer <key>` on the handshake** (long-lived or temporary key); browsers, which cannot set headers, send the WebSocket subprotocols `["soniox-api-key", <key>]`. A bad key still completes the handshake today and comes back as an `unauthenticated` error frame (seen live 2026-12-30); handle an HTTP 401 as well
+- First text frame = JSON config, without a key. The old form, `api_key` inside that frame, stops working on **2027-01-15** (soniox.com/docs/guides/authentication/migrate-websocket-authentication)
 - Models: **`stt-rt-v5`** (flagship, 2026-06-16), async `stt-async-v5`. v4 names auto-alias to v5; v3/preview retired. `endpoint_sensitivity` (-1..1) and `endpoint_latency_adjustment_level` (0..3) are v5-only.
 - Config keys: `model`, `audio_format` ("auto" or raw e.g. `pcm_s16le` + `sample_rate` + `num_channels`), `language_hints[]`, `language_hints_strict`, `enable_speaker_diarization`, `enable_language_identification`, `enable_endpoint_detection`, `max_endpoint_delay_ms` (500-3000, default 2000), `context` {general kv / text / terms / translation_terms, ≤8k tokens}, `translation` (one_way/two_way), `client_reference_id`
 - Audio: binary frames, OR text frames with base64. Raw formats: pcm_s8..s32/u8..u32 le|be, f32/f64 le|be, mulaw, alaw; "auto" containers: aac aiff amr asf flac mp3 ogg wav webm
