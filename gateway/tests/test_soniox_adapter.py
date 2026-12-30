@@ -1,10 +1,16 @@
 """Soniox token-algebra fixtures — shapes from docs/providers/soniox.md."""
 
+import asyncio
+import json
+from http import HTTPStatus
+
 import pytest
+import websockets
 
 from speechrouter_gateway.protocol import Transcript, UtteranceEnd
 from speechrouter_gateway.providers.base import ProviderStreamError, STTConfig
 from speechrouter_gateway.providers.soniox.adapter import (
+    SonioxSTTStream,
     _tokens_to_words,
     _TokenState,
     build_config_message,
@@ -112,8 +118,8 @@ def test_config_message_shape():
         language="en", diarization=True, keyterms=("Celebrex",),
         provider_params={"max_endpoint_delay_ms": 1500},
     )
-    message = build_config_message("key123", config)
-    assert message["api_key"] == "key123"
+    message = build_config_message(config)
+    assert "api_key" not in message
     assert message["audio_format"] == "pcm_s16le"
     assert message["language_hints"] == ["en"]
     assert message["language_hints_strict"] is True
@@ -134,8 +140,60 @@ def test_config_message_merges_keyterms_with_provider_params_context():
         keyterms=("Celebrex", "metformin"),
         provider_params={"context": {"general": "cardiology follow-up"}},
     )
-    message = build_config_message("key123", config)
+    message = build_config_message(config)
     assert message["context"] == {
         "terms": ["Celebrex", "metformin"],
         "general": "cardiology follow-up",
     }
+
+
+def test_config_message_never_carries_a_key_from_provider_params():
+    config = STTConfig(
+        model="stt-rt-v5", encoding="linear16", sample_rate=16000,
+        provider_params={"api_key": "caller-key", "max_endpoint_delay_ms": 1500},
+    )
+    message = build_config_message(config)
+    assert "api_key" not in message
+    assert message["max_endpoint_delay_ms"] == 1500
+
+
+async def test_connect_authenticates_on_the_handshake_not_in_the_config():
+    seen = asyncio.get_running_loop().create_future()
+
+    async def handler(ws):
+        seen.set_result((ws.request.headers.get("Authorization"), await ws.recv()))
+        await ws.wait_closed()
+
+    async with websockets.serve(handler, "127.0.0.1", 0) as server:
+        port = server.sockets[0].getsockname()[1]
+        stream = SonioxSTTStream("key123", ws_url=f"ws://127.0.0.1:{port}")
+        await stream.connect(
+            STTConfig(model="stt-rt-v5", encoding="linear16", sample_rate=16000)
+        )
+        try:
+            header, first_frame = await asyncio.wait_for(seen, 3)
+        finally:
+            await stream.close()
+    assert header == "Bearer key123"
+    assert "key123" not in first_frame
+    assert json.loads(first_frame)["model"] == "stt-rt-v5"
+
+
+async def test_rejected_key_is_not_recoverable():
+    def reject(connection, _request):
+        return connection.respond(HTTPStatus.UNAUTHORIZED, "")
+
+    async def handler(ws):
+        await ws.wait_closed()
+
+    async with websockets.serve(
+        handler, "127.0.0.1", 0, process_request=reject
+    ) as server:
+        port = server.sockets[0].getsockname()[1]
+        stream = SonioxSTTStream("bad", ws_url=f"ws://127.0.0.1:{port}")
+        with pytest.raises(ProviderStreamError) as err:
+            await stream.connect(
+                STTConfig(model="stt-rt-v5", encoding="linear16", sample_rate=16000)
+            )
+    assert err.value.recoverable is False
+    assert err.value.code == "401"

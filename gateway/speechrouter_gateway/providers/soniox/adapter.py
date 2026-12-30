@@ -1,7 +1,8 @@
 """Soniox streaming STT adapter (raw WebSocket).
 
-Protocol facts (docs/providers/soniox.md, verified 2026-07-27):
-- No auth on handshake; first TEXT frame is the JSON config with api_key.
+Protocol facts (docs/providers/soniox.md, verified 2026-07-27; auth 2026-12-30):
+- Auth is `Authorization: Bearer` on the handshake; first TEXT frame is the
+  JSON config. An api_key inside that frame stops working on 2027-01-15.
 - Model stt-rt-v5. Tokens are SUBWORDS with embedded spacing — concatenate
   raw, never join with spaces; word boundaries appear as leading whitespace.
 - Finals arrive exactly once (append); non-finals are wholesale-replaced by
@@ -72,9 +73,8 @@ CAPABILITIES = Capabilities(
 )
 
 
-def build_config_message(api_key: str, config: STTConfig) -> dict:
+def build_config_message(config: STTConfig) -> dict:
     message: dict = {
-        "api_key": api_key,
         "model": config.model,
         "audio_format": _ENCODING_MAP[config.encoding],
         "sample_rate": config.sample_rate,
@@ -89,6 +89,8 @@ def build_config_message(api_key: str, config: STTConfig) -> dict:
     if config.keyterms:
         message["context"] = {"terms": list(config.keyterms)}
     provider_params = dict(config.provider_params)
+    # The key belongs to the handshake; never let a caller put one in the frame.
+    provider_params.pop("api_key", None)
     extra_context = provider_params.pop("context", None)
     if extra_context:
         # A plain top-level update() here would replace the whole `context`
@@ -247,9 +249,18 @@ class SonioxSTTStream(STTStreamProvider):
         try:
             self._ws = await ws_connect(
                 self._ws_url,
+                additional_headers={"Authorization": f"Bearer {self._api_key}"},
                 ping_interval=None,  # Soniox liveness is its own keepalive JSON
             )
-            await self._ws.send(json.dumps(build_config_message(self._api_key, config)))
+            await self._ws.send(json.dumps(build_config_message(config)))
+        except websockets.exceptions.InvalidStatus as exc:
+            status = exc.response.status_code
+            raise ProviderStreamError(
+                f"soniox connect rejected ({status})",
+                recoverable=status not in (400, 401, 403),
+                provider=self.name,
+                code=str(status),
+            ) from exc
         except Exception as exc:
             raise ProviderStreamError(
                 f"soniox connect failed: {exc}", recoverable=True, provider=self.name
